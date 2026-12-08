@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Glove Piano Player</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 760px; margin: 32px auto; padding: 0 16px; color: #222; }
+  h1 { font-size: 24px; margin-bottom: 4px; }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 16px 0; }
+  button, select { font-size: 16px; padding: 8px 14px; border-radius: 8px; border: 1px solid #888; background: #fff; cursor: pointer; }
+  #status { font-weight: 600; }
+  .keys { display: flex; gap: 10px; margin: 24px 0; }
+  .key { flex: 1; height: 160px; border: 2px solid #333; border-radius: 10px; display: flex; flex-direction: column;
+         justify-content: flex-end; align-items: center; padding-bottom: 12px; user-select: none; background: #fafafa; transition: background 0.05s; }
+  .key.on { background: #ffcc33; }
+  .key b { font-size: 22px; }
+  #log { font-family: ui-monospace, monospace; font-size: 13px; background: #111; color: #9f9; height: 180px; overflow-y: auto; padding: 8px; border-radius: 8px; white-space: pre; }
+  .hint { color: #666; font-size: 14px; }
+</style>
+</head>
+<body>
+<h1>Glove Piano Player</h1>
+<div class="hint">Use Chrome or Edge. Close the Arduino Serial Monitor first: only one program can use the board's port.</div>
+
+<div class="row">
+  <button id="connect">Connect glove</button>
+  <span id="status">Not connected</span>
+</div>
+<div class="row">
+  <label>Sound <select id="wave">
+    <option value="triangle">Soft (triangle)</option>
+    <option value="sine">Pure (sine)</option>
+    <option value="square">Retro (square)</option>
+    <option value="sawtooth">Buzzy (sawtooth)</option>
+  </select></label>
+  <label>Volume <input id="vol" type="range" min="0" max="1" step="0.05" value="0.5"></label>
+</div>
+
+<div class="keys" id="keys"></div>
+<div class="hint">No glove yet? Click a key, or press A S D F G on the laptop keyboard, to test the sound.</div>
+<h3>Messages from the board</h3>
+<div id="log"></div>
+
+<script>
+const NOTES = [
+  { midi: 60, name: "C4", finger: "Palm / thumb", key: "a" },
+  { midi: 62, name: "D4", finger: "Index", key: "s" },
+  { midi: 64, name: "E4", finger: "Middle", key: "d" },
+  { midi: 67, name: "G4", finger: "Ring", key: "f" },
+  { midi: 69, name: "A4", finger: "Pinky", key: "g" },
+];
+
+const keysEl = document.getElementById("keys");
+const logEl = document.getElementById("log");
+const statusEl = document.getElementById("status");
+const keyDivs = {};
+for (const n of NOTES) {
+  const d = document.createElement("div");
+  d.className = "key";
+  d.innerHTML = `<b>${n.name}</b><span>${n.finger}</span><span class="hint">key ${n.key.toUpperCase()}</span>`;
+  d.addEventListener("pointerdown", () => noteOn(n.midi));
+  d.addEventListener("pointerup", () => noteOff(n.midi));
+  d.addEventListener("pointerleave", () => noteOff(n.midi));
+  keysEl.appendChild(d);
+  keyDivs[n.midi] = d;
+}
+
+let ctx = null;
+const voices = {};
+function audio() {
+  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+  if (ctx.state === "suspended") ctx.resume();
+  return ctx;
+}
+function midiToHz(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+
+function noteOn(midi) {
+  if (voices[midi]) return;
+  const a = audio();
+  const osc = a.createOscillator();
+  const gain = a.createGain();
+  osc.type = document.getElementById("wave").value;
+  osc.frequency.value = midiToHz(midi);
+  const vol = parseFloat(document.getElementById("vol").value) * 0.3;
+  gain.gain.setValueAtTime(0, a.currentTime);
+  gain.gain.linearRampToValueAtTime(vol, a.currentTime + 0.01);
+  osc.connect(gain).connect(a.destination);
+  osc.start();
+  voices[midi] = { osc, gain };
+  if (keyDivs[midi]) keyDivs[midi].classList.add("on");
+}
+
+function noteOff(midi) {
+  const v = voices[midi];
+  if (!v) return;
+  const a = audio();
+  v.gain.gain.cancelScheduledValues(a.currentTime);
+  v.gain.gain.setValueAtTime(v.gain.gain.value, a.currentTime);
+  v.gain.gain.linearRampToValueAtTime(0, a.currentTime + 0.15);
+  v.osc.stop(a.currentTime + 0.2);
+  delete voices[midi];
+  if (keyDivs[midi]) keyDivs[midi].classList.remove("on");
+}
+
+function allOff() { for (const m of Object.keys(voices)) noteOff(Number(m)); }
+
+function log(line) {
+  logEl.textContent += line + "\n";
+  const lines = logEl.textContent.split("\n");
+  if (lines.length > 200) logEl.textContent = lines.slice(-200).join("\n");
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+// Lines from the ESP32: "ON 62", "OFF 62"; anything else is just shown in the log.
+function handleLine(line) {
+  line = line.trim();
+  if (!line) return;
+  log(line);
+  const m = line.match(/^(ON|OFF)\s+(\d+)$/);
+  if (!m) return;
+  const midi = parseInt(m[2], 10);
+  if (m[1] === "ON") noteOn(midi); else noteOff(midi);
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.repeat) return;
+  const n = NOTES.find((x) => x.key === e.key.toLowerCase());
+  if (n) noteOn(n.midi);
+});
+document.addEventListener("keyup", (e) => {
+  const n = NOTES.find((x) => x.key === e.key.toLowerCase());
+  if (n) noteOff(n.midi);
+});
+
+document.getElementById("connect").addEventListener("click", async () => {
+  audio();
+  if (!("serial" in navigator)) {
+    statusEl.textContent = "This browser has no Web Serial. Use Chrome or Edge.";
+    return;
+  }
+  try {
+    const port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    statusEl.textContent = "Connected";
+    const reader = port.readable.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        handleLine(buf.slice(0, i));
+        buf = buf.slice(i + 1);
+      }
+    }
+  } catch (err) {
+    statusEl.textContent = "Disconnected: " + err.message;
+    allOff();
+  }
+});
+</script>
+</body>
+</html>
